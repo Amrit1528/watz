@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { tmdbFetch, imgUrl } from "../utils/api";
 import { SearchIcon, CloseIcon } from "./Icons";
 import { storage } from "../utils/storage";
+import { setGamepadFocus } from "../utils/gamepadSpatialNav";
 
 const HISTORY_KEY = "searchHistory";
 const MAX_HISTORY = 12;
@@ -122,7 +123,21 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
             placeholder="Search movies and series..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKey}
+            onKeyDown={(e) => {
+              handleKey(e);
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                const first = document.querySelector(
+                  ".search-result, .search-history-item",
+                );
+                if (first) {
+                  try {
+                    first.focus();
+                    setGamepadFocus(first, { scroll: false });
+                  } catch {}
+                }
+              }
+            }}
           />
           {query ? (
             <button
@@ -171,7 +186,15 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
               <div
                 key={r.id}
                 className="search-result"
+                role="button"
+                tabIndex={0}
                 onClick={() => handleSelect(r)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleSelect(r);
+                  }
+                }}
               >
                 <img
                   src={
@@ -208,7 +231,15 @@ export default function SearchModal({ apiKey, onSelect, onClose, offline }) {
                 <div
                   key={term}
                   className="search-history-item"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => handleHistoryClick(term)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      handleHistoryClick(term);
+                    }
+                  }}
                 >
                   <span className="search-history-icon">
                     <SearchIcon />

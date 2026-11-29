@@ -8,14 +8,30 @@ export const MadCineAmaLogo = ({ style }) => (
   />
 );
 
-export const SearchIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+export const SearchIcon = ({ size = 24, width, height, ...props }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    width={width ?? size}
+    height={height ?? size}
+    {...props}
+  >
     <circle cx="11" cy="11" r="8" />
     <path d="m21 21-4.35-4.35" />
   </svg>
 );
-export const HistoryIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+export const HistoryIcon = ({ size = 24, width, height, ...props }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    width={width ?? size}
+    height={height ?? size}
+    {...props}
+  >
     <path d="M12 8v4l3 3" />
     <path d="M3.05 11a9 9 0 1 1 .5 4" />
     <path d="M3 3v5h5" />
@@ -31,13 +47,27 @@ export const BookmarkFillIcon = () => (
     <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
   </svg>
 );
-export const PlayIcon = () => (
-  <svg viewBox="0 0 24 24" fill="currentColor">
+export const PlayIcon = ({ size = 24, width, height, ...props }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    width={width ?? size}
+    height={height ?? size}
+    {...props}
+  >
     <polygon points="5 3 19 12 5 21 5 3" />
   </svg>
 );
-export const CloseIcon = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+export const CloseIcon = ({ size = 24, width, height, ...props }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    width={width ?? size}
+    height={height ?? size}
+    {...props}
+  >
     <line x1="18" y1="6" x2="6" y2="18" />
     <line x1="6" y1="6" x2="18" y2="18" />
   </svg>

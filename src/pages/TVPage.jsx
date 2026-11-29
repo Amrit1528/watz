@@ -7,7 +7,7 @@ import {
   useCallback,
   memo,
 } from "react";
-import { IS_MOBILE, IS_APK_MODE } from "../utils/platform";
+import { IS_MOBILE, IS_TV, IS_APK_MODE } from "../utils/platform";
 import { lockPlayerOrientation } from "../utils/orientation";
 import MobileVideoPlayer from "../components/MobileVideoPlayer";
 import {
@@ -44,6 +44,7 @@ import {
   BookmarkIcon,
   BookmarkFillIcon,
   BackIcon,
+  SearchIcon,
   StarIcon,
   PlayIcon,
   TVIcon,
@@ -86,6 +87,7 @@ import {
 } from "../utils/playerGamepadScript";
 import { useSourceId } from "../utils/useSourceId";
 import { setPlayerGamepadActive } from "../utils/gamepadPlayerState";
+import { setGamepadFocus, clearGamepadFocus } from "../utils/gamepadSpatialNav";
 import HiAnimeLoader from "../components/HiAnimeLoader";
 
 // ── Partial-circle progress icon (cached per pct tier) ───────────────────────
@@ -253,18 +255,23 @@ function EpisodeDesc({ overview, episodeName }) {
 }
 
 // Injected into the webview DOM
+// Note: On TV/remote navigation, we need visible focus indicators.
+// The original styles removed outlines completely which breaks TV navigation.
 const INJECT_SKIP_CONTROLS = `
 (function() {
   if (window.__skipControlsInjected) return;
   var style = document.createElement('style');
+  // On TV/remote, keep focus visible but styled differently to avoid interference
+  // with Patchwall/TV overlay. We only skip default focus for keyboard typing,
+  // not for remote navigation.
   style.innerHTML =
-    '*:focus, *:focus-visible {' +
-    'outline: none !important;' +
-    'box-shadow: none !important;' +
+    '*:focus:not(:focus-visible), *:focus-visible {' +
+    'outline: 2px solid var(--accent, #e50914) !important;' +
+    'box-shadow: 0 0 0 2px rgba(229, 9, 20, 0.3) !important;' +
     '}' +
     'video:focus, video:focus-visible {' +
-    'outline: none !important;' +
-    'box-shadow: none !important;' +
+    'outline: 2px solid var(--accent, #e50914) !important;' +
+    'box-shadow: 0 0 0 2px rgba(229, 9, 20, 0.3) !important;' +
     '}';
   document.head.appendChild(style);
   window.__skipControlsInjected = true;
@@ -429,6 +436,7 @@ export default function TVPage({
   downloads,
   onGoToDownloads,
   onEpisodeChange,
+  onOpenSearch,
 }) {
   const [details, setDetails] = useState(null);
   const [seasonData, setSeasonData] = useState(null);
@@ -473,7 +481,7 @@ export default function TVPage({
     [playerSource],
   );
   const [dubMode, setDubMode] = useState(
-    () => storage.get(STORAGE_KEYS.HIANIME_DUB_MODE) || "sub",
+    () => storage.get(STORAGE_KEYS.HIANIME_DUB_MODE) || "dub",
   );
   // async URL resolution
   const [resolvedPlayerUrl, setResolvedPlayerUrl] = useState(null);
@@ -498,6 +506,8 @@ export default function TVPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [srcId.id]);
   const [playerFullscreen, setPlayerFullscreen] = useState(false);
+  const [playerControlsVisible, setPlayerControlsVisible] = useState(false);
+  const lastControlsShowRef = useRef(0);
   const [pipOpen, setPipOpen] = useState(false);
   const pipUrlRef = useRef(null);
   const pipWebContentsIdRef = useRef(null); // cached WebContents ID of the pop-out window
@@ -510,6 +520,8 @@ export default function TVPage({
   );
   const sourceRef = useRef(null);
   const playerWrapRef = useRef(null);
+  const mobileVideoRef = useRef(null);
+  const resumeSeekedRef = useRef(false);
   const webviewRef = useRef(null);
   // Always-current refs for interval callbacks, avoids stale closures without restarting the interval
   const saveProgressRef = useRef(saveProgress);
@@ -1523,6 +1535,28 @@ export default function TVPage({
       clearTimeout(timer);
       clearInterval(interval);
       setSkipPrompt(null);
+      // Flush the latest position so playback resumes where it stopped.
+      try {
+        const wv = webviewRef.current;
+        if (wv) {
+          wv.executeJavaScript(
+            `(() => { const v = document.querySelector('video'); if (!v || !isFinite(v.duration) || v.duration <= 0) return null; return { ct: v.currentTime, dur: v.duration }; })()`,
+          )
+            .then((r) => {
+              if (r) {
+                storage.set(
+                  "dlTime_" + currentProgressKey,
+                  Math.floor(r.ct),
+                );
+                saveProgressRef.current?.(
+                  currentProgressKey,
+                  Math.min(100, Math.floor((r.ct / r.dur) * 100)),
+                );
+              }
+            })
+            .catch(() => {});
+        }
+      } catch {}
     };
   }, [
     playing,
@@ -1596,9 +1630,11 @@ export default function TVPage({
   }, []);
 
   useEffect(() => {
-    setPlayerGamepadActive(gamepadEnabled && playing);
+    setPlayerGamepadActive(
+      gamepadEnabled && playing && !playerControlsVisible,
+    );
     return () => setPlayerGamepadActive(false);
-  }, [playing, gamepadEnabled]);
+  }, [playing, gamepadEnabled, playerControlsVisible]);
 
   useEffect(() => {
     const wv = webviewRef.current;
@@ -1720,6 +1756,140 @@ export default function TVPage({
       document.documentElement.removeAttribute("data-player-fullscreen");
     };
   }, [playing, playerSource]);
+
+  // On mobile / TV, auto-fullscreen the player so video fills the screen
+  // instead of being constrained to the inline 16:9 box.
+  useEffect(() => {
+    if (!IS_MOBILE && !IS_TV) return;
+    if (playing) {
+      setPlayerFullscreen(true);
+      document.documentElement.setAttribute("data-player-fullscreen", "1");
+      // Keep the page from scrolling behind the fullscreen player on TV.
+      document.body.style.overflow = "hidden";
+      try { window.scrollTo(0, 0); } catch {}
+      // Prevent the previously focused UI (e.g. Search) from being activated.
+      try { document.activeElement?.blur(); } catch {}
+      clearGamepadFocus();
+      if (IS_TV) { try { webviewRef.current?.focus?.(); } catch {} }
+    } else {
+      setPlayerFullscreen(false);
+      document.documentElement.removeAttribute("data-player-fullscreen");
+      document.body.style.overflow = "";
+    }
+    return () => {
+      document.body.style.overflow = "";
+    };
+  }, [playing]);
+
+  useEffect(() => {
+    const handler = () => {
+      if (!playing) return;
+      if (IS_MOBILE && sourceIsAsync(playerSource) && mobileVideoRef.current) {
+        const v = mobileVideoRef.current;
+        if (v.paused) v.play().catch(() => {}); else v.pause();
+      } else {
+        const wv = webviewRef.current;
+        if (wv) {
+          try {
+            wv.executeJavaScript(
+              "const v=document.querySelector('video'); if(v){ v.paused ? v.play() : v.pause(); }",
+            );
+          } catch {}
+        }
+      }
+    };
+    window.addEventListener("madcineama:toggle-play", handler);
+    return () => window.removeEventListener("madcineama:toggle-play", handler);
+  }, [playing, playerSource]);
+
+  // Show player controls (back/search/etc.) on interaction, auto-hide after idle.
+  useEffect(() => {
+    if (!playing || !playerFullscreen) {
+      setPlayerControlsVisible(false);
+      try { clearGamepadFocus(); } catch {}
+      return;
+    }
+    let timer = null;
+    const show = () => {
+      const now = Date.now();
+      if (now - lastControlsShowRef.current < 4000) return;
+      lastControlsShowRef.current = now;
+      setPlayerControlsVisible(true);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        setPlayerControlsVisible(false);
+        try { document.activeElement?.blur(); } catch {}
+        try { clearGamepadFocus(); } catch {}
+        if (IS_TV) { try { webviewRef.current?.focus?.(); } catch {} }
+      }, IS_TV ? 5000 : 30000);
+    };
+    // Start with a clean screen; controls appear on interaction.
+    setPlayerControlsVisible(false);
+    const handler = () => {
+      show();
+      if (!IS_TV) {
+        try { webviewRef.current?.focus?.(); } catch {}
+      }
+    };
+    window.addEventListener("keydown", handler);
+    window.addEventListener("click", handler);
+    let blurTimer = null;
+    const blurHandler = () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => show(), 300);
+    };
+    window.addEventListener("blur", blurHandler);
+    return () => {
+      window.removeEventListener("keydown", handler);
+      window.removeEventListener("click", handler);
+      window.removeEventListener("blur", blurHandler);
+      if (blurTimer) clearTimeout(blurTimer);
+      if (timer) clearTimeout(timer);
+    };
+  }, [playing, playerFullscreen]);
+
+  // When the control bar appears, focus its first button so the remote can
+  // activate it immediately.
+  useEffect(() => {
+    if (!playerControlsVisible) return;
+    const btn = document.querySelector(
+      ".player-wrap--fullscreen .player-overlay-group .player-overlay-btn",
+    );
+    if (btn) setGamepadFocus(btn, { scroll: false });
+  }, [playerControlsVisible]);
+
+  // Resume embedded players from the last saved position.
+  useEffect(() => {
+    if (!playing) {
+      resumeSeekedRef.current = false;
+      return;
+    }
+    const saved = storage.get("dlTime_" + currentProgressKey) || 0;
+    if (saved <= 5) return;
+    let attempts = 0;
+    const id = setInterval(() => {
+      if (resumeSeekedRef.current) {
+        clearInterval(id);
+        return;
+      }
+      const wv = webviewRef.current;
+      if (!wv) return;
+      try {
+        wv.executeJavaScript(
+          `(() => { const v = document.querySelector('video'); if (v && isFinite(v.duration) && v.duration > 0 && v.currentTime < 5) { v.currentTime = ${saved}; return true; } return false; })()`,
+        )
+          .then((ok) => {
+            if (ok) {
+              resumeSeekedRef.current = true;
+              clearInterval(id);
+            }
+          })
+          .catch(() => {});
+      } catch {}
+      if (++attempts > 20) clearInterval(id);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [playing, currentProgressKey]);
 
   // ── PiP pop-out: navigate main webview away so only one stream is active ──
   useEffect(() => {
@@ -1909,7 +2079,7 @@ export default function TVPage({
                 )}
               </div>
               <div
-                className={`player-wrap${playerFullscreen ? " player-wrap--fullscreen" : ""}`}
+                className={`player-wrap${playerFullscreen ? " player-wrap--fullscreen" : ""}${playerControlsVisible ? " controls-visible" : ""}`}
                 ref={playerWrapRef}
               >
                 {/* Universal source-loading overlay, shown instantly on every source/episode switch */}
@@ -2215,7 +2385,9 @@ export default function TVPage({
                 )}
                 {IS_MOBILE && sourceIsAsync(playerSource) && resolvedPlayerUrl ? (
                   <MobileVideoPlayer
+                    key={`mv-${currentProgressKey}-${storage.get("dlTime_" + currentProgressKey) || 0}`}
                     src={resolvedPlayerUrl}
+                    videoRef={mobileVideoRef}
                     startTime={storage.get("dlTime_" + currentProgressKey) || 0}
                     onProgress={(ct, dur) => {
                       storage.set("dlTime_" + currentProgressKey, ct);
@@ -2288,6 +2460,64 @@ export default function TVPage({
                 {/* Left-side overlay button group, flex row, no fixed px offsets */}
                 <div className="player-overlay-group">
                   <button
+                    className="player-overlay-btn"
+                    onClick={() => {
+                      setPlaying(false);
+                      onBack?.();
+                    }}
+                    title="Back"
+                  >
+                    <BackIcon /> Back
+                  </button>
+                  <button
+                    className="player-overlay-btn"
+                    onClick={() => {
+                      if (IS_MOBILE && sourceIsAsync(playerSource) && mobileVideoRef.current) {
+                        const v = mobileVideoRef.current;
+                        if (v.paused) v.play().catch(() => {}); else v.pause();
+                      } else {
+                        const wv = webviewRef.current;
+                        if (wv) {
+                          try {
+                            wv.executeJavaScript(
+                              "const v=document.querySelector('video'); if(v){ v.paused ? v.play() : v.pause(); }",
+                            );
+                          } catch {}
+                        }
+                      }
+                    }}
+                    title="Play / Pause"
+                  >
+                    Play/Pause
+                  </button>
+                  {nextEp && (
+                    <button
+                      className="player-overlay-btn"
+                      onClick={() => playEpisode(nextEp)}
+                      title="Next episode"
+                    >
+                      Next Ep
+                    </button>
+                  )}
+
+                  <button
+                    className="player-overlay-btn"
+                    onClick={() => {
+                      const order = ["auto", "best", "1080", "720", "480"];
+                      const current =
+                        storage.get(STORAGE_KEYS.PLAYER_QUALITY) || "auto";
+                      const idx = order.indexOf(current);
+                      const next = order[(idx + 1) % order.length];
+                      storage.set(STORAGE_KEYS.PLAYER_QUALITY, next);
+                      window.dispatchEvent(
+                        new CustomEvent("madcineama:player-settings-changed"),
+                      );
+                    }}
+                    title="Cycle quality"
+                  >
+                    Quality
+                  </button>
+                  <button
                     ref={sourceRef}
                     className="player-overlay-btn"
                     onClick={() => {
@@ -2340,7 +2570,8 @@ export default function TVPage({
                       </span>
                     )}
                   </button>
-                  {/* Pop-out button */}
+                  {/* Pop-out button (desktop only) */}
+                  {!IS_TV && (
                   <button
                     className="player-overlay-btn"
                     onClick={() => {
@@ -2368,6 +2599,7 @@ export default function TVPage({
                   >
                     <PopOutIcon />
                   </button>
+                  )}
                 </div>
                 {showSourceMenu && menuPos && (
                   <div

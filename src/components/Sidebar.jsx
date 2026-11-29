@@ -26,6 +26,7 @@ export default function Sidebar({
   canGoBack,
   onBack,
   onShowShortcuts,
+  ignoreGamepad = false,
 }) {
   const [dragOver, setDragOver] = useState(null);
   const dragItem = useRef(null);
@@ -102,7 +103,7 @@ export default function Sidebar({
   };
 
   return (
-    <div className="sidebar">
+    <div className="sidebar" data-gamepad-ignore={ignoreGamepad ? "" : undefined}>
       <div
         className="sidebar-logo"
         onClick={() => onNavigate("home")}

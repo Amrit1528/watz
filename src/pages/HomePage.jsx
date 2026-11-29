@@ -1,442 +1,298 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
-import MediaCard from "../components/MediaCard";
-import TrendingCarousel from "../components/TrendingCarousel";
-import { PlayIcon, StarIcon } from "../components/Icons";
-import { imgUrl, tmdbFetch } from "../utils/api";
-import { useRatings, getRatingForItem } from "../utils/useRatings";
-import { isRestricted } from "../utils/ageRating";
-import { storage } from "../utils/storage";
-import { loadHomeLayout, loadHomeViewMode } from "../utils/homeLayout";
-
-/**
- * Extract up to `count` unique, recently watched items from the user's
- * history (within the last 30 days).  Returns newest-first and dedupes
- * by TMDB id + media_type so we don't fire duplicate API calls.
- */
-function getRecentHistoryItems(history, count = 5) {
-  if (!history || history.length === 0) return [];
-  const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-  const recent = history
-    .filter((h) => h.watchedAt && h.watchedAt > thirtyDaysAgo)
-    .sort((a, b) => b.watchedAt - a.watchedAt);
-
-  const seen = new Set();
-  const unique = [];
-  for (const item of recent) {
-    const key = `${item.media_type || "movie"}_${item.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(item);
-    if (unique.length >= count) break;
-  }
-  return unique;
-}
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { PlayIcon, SearchIcon, CloseIcon, HistoryIcon } from "../components/Icons";
+import { imgUrl } from "../utils/api";
+import SearchModal from "../components/SearchModal";
+import { setGamepadFocus } from "../utils/gamepadSpatialNav";
 
 export default function HomePage({
   trending,
   trendingTV,
   loading,
   onSelect,
-  progress,
-  inProgress,
   offline,
   onRetry,
-  watched,
-  onMarkWatched,
-  onMarkUnwatched,
-  history,
   apiKey,
+  inProgress,
+  progress,
+  history,
+  onHistory,
+  onOpenSearch,
 }) {
-  const hero = trending[0];
+  const hero = trending && trending.length > 0 ? trending[0] : null;
 
-  const [recommendedItems, setRecommendedItems] = useState([]);
-  const [topRatedItems, setTopRatedItems] = useState([]);
+  const [showSearch, setShowSearch] = useState(false);
+  const watchNowRef = useRef(null);
+  const firstContinueRef = useRef(null);
+  const firstTrendingRef = useRef(null);
 
-  // Load layout config (order + visibility) once on mount
-  const [layout] = useState(() => loadHomeLayout());
-  const { order: rowOrder, visible: rowVisible } = layout;
-
-  const [viewMode] = useState(() => loadHomeViewMode());
-
-  // All items for batch ratings fetch
-  const allItems = useMemo(
-    () => [
-      ...inProgress,
-      ...trending.map((i) => ({ ...i, media_type: "movie" })),
-      ...trendingTV.map((i) => ({ ...i, media_type: "tv" })),
-      ...recommendedItems,
-      ...topRatedItems,
-    ],
-    [inProgress, trending, trendingTV, recommendedItems, topRatedItems],
-  );
-
-  const { ratingsMap, ageLimitSetting } = useRatings(allItems);
-
-  const getRating = useCallback(
-    (item) => getRatingForItem(item, ratingsMap),
-    [ratingsMap],
-  );
-  const itemRestricted = useCallback(
-    (item) =>
-      isRestricted(getRatingForItem(item, ratingsMap).minAge, ageLimitSetting),
-    [ratingsMap, ageLimitSetting],
-  );
-
-  // Enrich ratingsMap with restricted flag for carousels
-  const enrichedRatingsMap = useMemo(() => {
-    const out = {};
-    for (const [k, v] of Object.entries(ratingsMap)) {
-      out[k] = { ...v, restricted: isRestricted(v.minAge, ageLimitSetting) };
+  const trendingItems = useMemo(() => {
+    const movies = (trending || []).map((i) => ({ ...i, media_type: i.media_type || "movie" }));
+    const tv = (trendingTV || []).map((i) => ({ ...i, media_type: i.media_type || "tv" }));
+    const merged = [];
+    const max = Math.max(movies.length, tv.length);
+    for (let i = 0; i < max; i++) {
+      if (movies[i]) merged.push(movies[i]);
+      if (tv[i]) merged.push(tv[i]);
     }
-    return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ratingsMap, ageLimitSetting]);
+    return merged.slice(0, 12);
+  }, [trending, trendingTV]);
 
-  // Filter recommended items that exceed age limit setting
-  const filteredRecommendedItems = useMemo(() => {
-    return recommendedItems.filter((item) => !itemRestricted(item));
-  }, [recommendedItems, itemRestricted]);
-
-  // Fetch personalised recommendations from multiple recent history items
   useEffect(() => {
-    if (!apiKey || offline || !history || history.length === 0) return;
-    const sources = getRecentHistoryItems(history, 5);
-    if (sources.length === 0) return;
+    const tid = setTimeout(() => {
+      const target =
+        watchNowRef.current || firstContinueRef.current || firstTrendingRef.current;
+      if (target) {
+        try { target.focus(); } catch {}
+        try { setGamepadFocus(target, { scroll: false }); } catch {}
+      }
+    }, 120);
+    return () => clearTimeout(tid);
+  }, [hero?.id, trendingItems.length, inProgress?.length]);
 
-    const controller = new AbortController();
-
-    // Build a Set of already-watched TMDB ids for dedup
-    const watchedIds = new Set(
-      (history || []).map((h) => `${h.media_type || "movie"}_${h.id}`),
+  if (offline) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", gap: 16, color: "var(--text2)" }}>
+        <div style={{ fontSize: 48 }}>📡</div>
+        <div style={{ fontSize: 20, fontWeight: 600, color: "var(--text)" }}>No internet connection</div>
+        <button className="btn btn-primary" onClick={onRetry}>Retry</button>
+      </div>
     );
-
-    // For each source, try /recommendations first, fall back to /similar
-    const fetches = sources.map((source) => {
-      const type = source.media_type === "tv" ? "tv" : "movie";
-      return tmdbFetch(`/${type}/${source.id}/recommendations`, apiKey, {
-        signal: controller.signal,
-      })
-        .then((data) => {
-          const results = (data.results || []).map((i) => ({
-            ...i,
-            media_type: type,
-          }));
-          if (results.length > 0) return results;
-          // Fall back to /similar if /recommendations returned nothing
-          return tmdbFetch(`/${type}/${source.id}/similar`, apiKey, {
-            signal: controller.signal,
-          }).then((d) =>
-            (d.results || []).map((i) => ({ ...i, media_type: type })),
-          );
-        })
-        .catch(() => []);
-    });
-
-    Promise.all(fetches)
-      .then((arrays) => {
-        // Interleave results from each source for variety
-        const merged = [];
-        const maxLen = Math.max(...arrays.map((a) => a.length));
-        for (let i = 0; i < maxLen; i++) {
-          for (const arr of arrays) {
-            if (arr[i]) merged.push(arr[i]);
-          }
-        }
-
-        // Deduplicate and filter out already-watched items
-        const seen = new Set();
-        const deduped = merged.filter((item) => {
-          const key = `${item.media_type}_${item.id}`;
-          if (seen.has(key) || watchedIds.has(key)) return false;
-          seen.add(key);
-          return true;
-        });
-
-        setRecommendedItems(deduped.slice(0, 20));
-      })
-      .catch((e) => {
-        if (e.name !== "AbortError")
-          console.warn("Recommendations fetch failed", e);
-      });
-
-    return () => controller.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiKey, offline, history?.length]);
-
-  // Fetch top rated movies + TV, merge and shuffle
-  useEffect(() => {
-    if (!apiKey || offline) return;
-    const controller = new AbortController();
-    Promise.all([
-      tmdbFetch("/movie/top_rated?page=1", apiKey, {
-        signal: controller.signal,
-      }),
-      tmdbFetch("/tv/top_rated?page=1", apiKey, { signal: controller.signal }),
-    ])
-      .then(([moviesData, tvData]) => {
-        const movies = (moviesData.results || [])
-          .slice(0, 8)
-          .map((i) => ({ ...i, media_type: "movie" }));
-        const tv = (tvData.results || [])
-          .slice(0, 8)
-          .map((i) => ({ ...i, media_type: "tv" }));
-        // Interleave movies and TV for variety
-        const merged = [];
-        const max = Math.max(movies.length, tv.length);
-        for (let i = 0; i < max; i++) {
-          if (movies[i]) merged.push(movies[i]);
-          if (tv[i]) merged.push(tv[i]);
-        }
-        setTopRatedItems(merged);
-      })
-      .catch((e) => {
-        if (e.name !== "AbortError") console.warn("Top rated fetch failed", e);
-      });
-    return () => controller.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiKey, offline]);
-
-  // Stable pre-built item arrays for carousels, capped at 10
-  const trendingMovieItems = useMemo(
-    () => trending.slice(0, 10).map((i) => ({ ...i, media_type: "movie" })),
-    [trending],
-  );
-  const trendingTVItems = useMemo(
-    () => trendingTV.slice(0, 10).map((i) => ({ ...i, media_type: "tv" })),
-    [trendingTV],
-  );
+  }
 
   return (
-    <div className="fade-in">
-      {/* ── Offline ── */}
-      {offline && (
+    <div
+      style={{
+        position: "relative",
+        height: "100%",
+        overflow: "auto",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      {/* Top-right search + history */}
+      <div
+        style={{
+          position: "absolute",
+          top: 12,
+          right: 12,
+          zIndex: 10,
+          display: "flex",
+          gap: 8,
+        }}
+      >
+        <button
+          className="btn btn-primary"
+          onClick={() => setShowSearch(true)}
+          style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 16px", fontSize: 16 }}
+        >
+          <SearchIcon width={20} height={20} />
+          Search
+        </button>
+        <button
+          className="btn btn-secondary"
+          onClick={() => onHistory && onHistory()}
+          style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 16px", fontSize: 16 }}
+        >
+          <HistoryIcon width={20} height={20} />
+          History
+        </button>
+      </div>
+
+      {/* Continue Watching */}
+      {inProgress && inProgress.length > 0 && (
+        <div style={{ padding: "12px 24px", zIndex: 5 }}>
+          <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8, color: "var(--text)" }}>
+            Continue Watching
+          </div>
+          <div style={{ display: "flex", gap: 12, overflowX: "auto", paddingBottom: 8 }}>
+            {inProgress.slice(0, 10).map((h, idx) => (
+              <div
+                key={h._pk || h.id}
+                ref={idx === 0 ? firstContinueRef : undefined}
+                role="button"
+                tabIndex={0}
+                onClick={() => onSelect && onSelect(h)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelect && onSelect(h);
+                  }
+                }}
+                style={{
+                  minWidth: 160,
+                  cursor: "pointer",
+                  background: "var(--surface2)",
+                  borderRadius: 8,
+                  overflow: "hidden",
+                }}
+              >
+                <img
+                  src={h.poster_path ? imgUrl(h.poster_path, "w185") : ""}
+                  alt=""
+                  style={{ width: "100%", height: 90, objectFit: "cover" }}
+                />
+                <div style={{ padding: 6, fontSize: 12 }}>
+                  {h.title || h.name}
+                </div>
+                <div
+                  style={{
+                    height: 4,
+                    background: "var(--surface3)",
+                    width: "100%",
+                  }}
+                >
+                  <div
+                    style={{
+                      height: "100%",
+                      width: `${progress?.[h._pk] || 0}%`,
+                      background: "var(--red, #e50914)",
+                    }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Hero / Watch Now */}
+      <div
+        style={{
+          height: 360,
+          position: "relative",
+          backgroundImage: hero ? `url(${imgUrl(hero.backdrop_path, "w1280")})` : "none",
+          backgroundSize: "cover",
+          backgroundPosition: "center",
+          overflow: "hidden",
+          flexShrink: 0,
+        }}
+      >
+        {loading && (
+          <div className="loader" style={{ height: "100%" }}>
+            <div className="spinner" />
+          </div>
+        )}
+        {!loading && hero && (
+          <div
+            style={{
+              position: "absolute",
+              bottom: 0,
+              left: 0,
+              right: 0,
+              padding: 24,
+              background: "linear-gradient(transparent, rgba(0,0,0,0.85))",
+              color: "white",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <PlayIcon width={28} height={28} />
+              <button
+                ref={watchNowRef}
+                className="btn btn-primary"
+                onClick={() => onSelect && onSelect(hero)}
+                style={{ fontSize: 20, fontWeight: 700, padding: "10px 24px" }}
+              >
+                Watch Now
+              </button>
+            </div>
+            <div style={{ marginTop: 8, fontSize: 18, opacity: 0.9 }}>
+              {hero.title || hero.name}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Recently watched (history) */}
+      {history && history.length > 0 && (
+        <div style={{ padding: "8px 12px", background: "var(--surface)", borderTop: "1px solid var(--border)", flexShrink: 0 }}>
+          <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 6, color: "var(--text)" }}>Recently Watched</div>
+          <div style={{ display: "flex", gap: 10, overflowX: "auto", paddingBottom: 4 }}>
+            {history.slice(0, 12).map((h, idx) => (
+              <div
+                key={`hist_${h.media_type}_${h.id}_${idx}`}
+                onClick={() => onSelect && onSelect(h)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect && onSelect(h); } }}
+                style={{ flex: "0 0 auto", width: 80, cursor: "pointer", textAlign: "center" }}
+              >
+                <img
+                  style={{ width: 80, height: 115, borderRadius: 4, objectFit: "cover" }}
+                  src={h.poster_path ? imgUrl(h.poster_path, "w185") : ""}
+                  alt={h.title || h.name}
+                />
+                <div style={{ fontSize: 10, marginTop: 3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {h.title || h.name}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Horizontal trending row (no vertical scroll) */}
+      {!loading && trendingItems.length > 0 && (
         <div
           style={{
+            height: 150,
+            padding: "8px 12px",
+            background: "var(--surface)",
+            borderTop: "1px solid var(--border)",
+            overflowX: "auto",
+            overflowY: "hidden",
             display: "flex",
-            flexDirection: "column",
+            gap: 10,
             alignItems: "center",
-            justifyContent: "center",
-            minHeight: "60vh",
-            gap: 16,
-            color: "var(--text2)",
+            flexShrink: 0,
           }}
         >
-          <div style={{ fontSize: 48 }}>📡</div>
-          <div style={{ fontSize: 20, fontWeight: 600, color: "var(--text)" }}>
-            No internet connection
-          </div>
-          <div style={{ fontSize: 14, color: "var(--text3)" }}>
-            Trending and search require an internet connection. Your downloads
-            and library still work offline.
-          </div>
-          <button
-            className="btn btn-primary"
-            style={{ marginTop: 8 }}
-            onClick={onRetry}
-          >
-            Retry
-          </button>
-        </div>
-      )}
-
-      {!offline && loading && (
-        <div className="loader">
-          <div className="spinner" />
-        </div>
-      )}
-
-      {/* ── Hero (always first) ── */}
-      {!loading && hero && (
-        <div className="hero">
-          <div
-            className="hero-bg"
-            style={{
-              backgroundImage: `url(${imgUrl(hero.backdrop_path, "original")})`,
-            }}
-          />
-          <div className="hero-gradient" />
-          <div className="hero-content">
-            <div className="hero-type">Trending · Movie</div>
-            <div className="hero-title">{hero.title || hero.name}</div>
-            <div className="hero-meta">
-              <span className="hero-rating">
-                <StarIcon /> {hero.vote_average?.toFixed(1)}
-              </span>
-              <span>{hero.release_date?.slice(0, 4)}</span>
-            </div>
-            <div className="hero-overview">{hero.overview}</div>
-            <div className="hero-actions">
-              <button
-                className="btn btn-primary"
-                onClick={() => onSelect(hero)}
+          {trendingItems.map((item, index) => {
+            const title = item.title || item.name;
+            return (
+              <div
+                ref={index === 0 ? firstTrendingRef : undefined}
+                key={`${item.media_type}_${item.id}_${index}`}
+                onClick={() => onSelect && onSelect(item)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelect && onSelect(item);
+                  }
+                }}
+                style={{
+                  flex: "0 0 auto",
+                  width: 90,
+                  cursor: "pointer",
+                  textAlign: "center",
+                }}
               >
-                <PlayIcon /> Watch Now
-              </button>
-              <button
-                className="btn btn-secondary"
-                onClick={() => onSelect(hero)}
-              >
-                More Info
-              </button>
-            </div>
-          </div>
+                <img
+                  style={{ width: 90, height: 130, borderRadius: 4, objectFit: "cover" }}
+                  src={item.poster_path ? imgUrl(item.poster_path, "w342") : ""}
+                  alt={title}
+                />
+                <div style={{ fontSize: 11, marginTop: 4, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {title}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {/* ── Rows in user-configured order ── */}
-      {rowOrder.map((id) => {
-        if (!rowVisible[id]) return null;
-
-        if (id === "continue") {
-          if (inProgress.length === 0) return null;
-          return (
-            <div key="continue" className="section">
-              <div className="section-title">Continue Watching</div>
-              <div className="cards-grid">
-                {inProgress.map((item) => {
-                  const pk =
-                    item.media_type === "movie"
-                      ? `movie_${item.id}`
-                      : `tv_${item.id}_s${item.season}e${item.episode}`;
-                  const r = getRating(item);
-                  const restr = itemRestricted(item);
-                  return (
-                    <MediaCard
-                      key={`${item.media_type}_${item.id}`}
-                      item={item}
-                      onClick={() => onSelect(item)}
-                      progress={progress[pk] || 0}
-                      watched={watched}
-                      onMarkWatched={onMarkWatched}
-                      onMarkUnwatched={onMarkUnwatched}
-                      ageRating={r.cert}
-                      restricted={restr}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-          );
-        }
-
-        // Render a section as a flat cards-grid (list view)
-        const renderList = (key, title, titleHighlight, items) => {
-          if (!items || items.length === 0) return null;
-          return (
-            <div key={key} className="section">
-              <div className="section-title">
-                {titleHighlight ? (
-                  <>
-                    {title}&nbsp;
-                    <span style={{ color: "var(--red)" }}>
-                      {titleHighlight}
-                    </span>
-                  </>
-                ) : (
-                  title
-                )}
-              </div>
-              <div className="cards-grid">
-                {items.map((item) => {
-                  const type = item.media_type === "tv" ? "tv" : "movie";
-                  const rk = `${type}_${item.id}`;
-                  const rd = enrichedRatingsMap[rk] || {};
-                  return (
-                    <MediaCard
-                      key={`${item.media_type}_${item.id}`}
-                      item={item}
-                      onClick={() => onSelect(item)}
-                      progress={0}
-                      watched={watched}
-                      onMarkWatched={onMarkWatched}
-                      onMarkUnwatched={onMarkUnwatched}
-                      ageRating={rd.cert}
-                      restricted={rd.restricted}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-          );
-        };
-
-        if (id === "recommended") {
-          if (filteredRecommendedItems.length === 0) return null;
-          if (viewMode === "list")
-            return renderList(
-              "recommended",
-              "Recommended for You",
-              null,
-              filteredRecommendedItems,
-            );
-          return (
-            <TrendingCarousel
-              key="recommended"
-              items={filteredRecommendedItems}
-              title="Recommended for You"
-              onSelect={onSelect}
-              ratingsMap={enrichedRatingsMap}
-            />
-          );
-        }
-
-        if (id === "trendingMovies") {
-          if (trendingMovieItems.length === 0) return null;
-          if (viewMode === "list")
-            return renderList(
-              "trendingMovies",
-              "Trending Movies",
-              null,
-              trendingMovieItems,
-            );
-          return (
-            <TrendingCarousel
-              key="trendingMovies"
-              items={trendingMovieItems}
-              title="Trending Movies"
-              onSelect={onSelect}
-              ratingsMap={enrichedRatingsMap}
-            />
-          );
-        }
-
-        if (id === "trendingTV") {
-          if (trendingTVItems.length === 0) return null;
-          if (viewMode === "list")
-            return renderList(
-              "trendingTV",
-              "Trending Series",
-              null,
-              trendingTVItems,
-            );
-          return (
-            <TrendingCarousel
-              key="trendingTV"
-              items={trendingTVItems}
-              title="Trending Series"
-              onSelect={onSelect}
-              ratingsMap={enrichedRatingsMap}
-            />
-          );
-        }
-
-        if (id === "topRated") {
-          if (topRatedItems.length === 0) return null;
-          if (viewMode === "list")
-            return renderList("topRated", "Top Rated", null, topRatedItems);
-          return (
-            <TrendingCarousel
-              key="topRated"
-              items={topRatedItems}
-              title="Top Rated"
-              onSelect={onSelect}
-              ratingsMap={enrichedRatingsMap}
-            />
-          );
-        }
-
-        return null;
-      })}
+      {showSearch && (
+        <SearchModal
+          apiKey={apiKey}
+          onSelect={(r) => {
+            setShowSearch(false);
+            onSelect && onSelect(r);
+          }}
+          onClose={() => setShowSearch(false)}
+          offline={offline}
+        />
+      )}
     </div>
   );
 }

@@ -26,7 +26,7 @@ import {
   DEFAULT_TMDB_API_KEY,
 } from "./utils/api";
 import { clearAppCaches } from "./utils/storage";
-import { IS_MOBILE, IS_APK_MODE } from "./utils/platform";
+import { IS_MOBILE, IS_TV, IS_APK_MODE } from "./utils/platform";
 import { lockPlayerOrientation } from "./utils/orientation";
 import {
   readDiscordRpcSettings,
@@ -36,12 +36,22 @@ import {
   clearActivity as clearDiscordActivity,
 } from "./utils/discordPresence";
 
-import Sidebar from "./components/Sidebar";
+// Top navigation removed for single-screen TV layout (remote uses Start for search)
 import SearchModal from "./components/SearchModal";
 import SetupScreen from "./components/SetupScreen";
 import CloseConfirmModal from "./components/CloseConfirmModal";
 import UpdateModal from "./components/UpdateModal";
 import { useGamepadNav } from "./utils/useGamepadNav";
+import {
+  moveGamepadFocus,
+  confirmGamepadFocus,
+  dismissActiveOverlay,
+  ensureInitialFocus,
+  clearGamepadFocus,
+  getGamepadFocus,
+  setGamepadFocus,
+} from "./utils/gamepadSpatialNav";
+import { isPlayerGamepadActive } from "./utils/gamepadPlayerState";
 
 // Lazy-loaded pages: each chunk is only downloaded when the user first visits
 const HomePage = lazy(() => import("./pages/HomePage"));
@@ -61,7 +71,9 @@ export default function App() {
   const [apiKeyLoaded, setApiKeyLoaded] = useState(false);
   const [skipped, setSkipped] = useState(false);
   const [apiKeyStatus, setApiKeyStatus] = useState("checking"); // 'checking' | 'ok' | 'invalid_token' | 'unreachable'
-  const [page, setPage] = useState(() => storage.get("startPage") || "home");
+  const [page, setPage] = useState(() =>
+    IS_APK_MODE ? "home" : storage.get("startPage") || "home",
+  );
   const [selected, setSelected] = useState(null);
   const [showSearch, setShowSearch] = useState(false);
   const [dlSearchOpen, setDlSearchOpen] = useState(false);
@@ -103,7 +115,7 @@ export default function App() {
     const accentHex = inPlayer
       ? (ACCENT_PRESETS.find((p) => p.id === accentId)?.color ?? null)
       : null;
-    const subtitleLang = storage.get(STORAGE_KEYS.SUBTITLE_LANG) || null;
+    const subtitleLang = storage.get(STORAGE_KEYS.SUBTITLE_LANG) || "en";
     const playerQuality = storage.get(STORAGE_KEYS.PLAYER_QUALITY) || "best";
     return { accentColor: accentHex, subtitleLang, playerQuality };
   };
@@ -349,7 +361,7 @@ export default function App() {
   // Keep the APK in landscape from the moment it opens, not just while a
   // video is playing.
   useEffect(() => {
-    if (IS_MOBILE) lockPlayerOrientation();
+    if (IS_MOBILE || IS_TV) lockPlayerOrientation();
   }, []);
 
   // ── Load API key from secure storage on startup ──
@@ -682,6 +694,7 @@ export default function App() {
   }, [selected]);
 
   const navigateBack = useCallback(() => {
+    clearGamepadFocus();
     setNavStack((prev) => {
       if (prev.length === 0) return prev;
       const last = prev[prev.length - 1];
@@ -695,6 +708,7 @@ export default function App() {
   }, []);
 
   const navigate = useCallback((pg, data = null) => {
+    clearGamepadFocus();
     setNavStack((prev) => [
       ...prev,
       { page: pageRef.current, selected: selectedRef.current },
@@ -766,6 +780,66 @@ export default function App() {
     onBack: navigateBack,
     onOpenSearch: () => setShowSearch(true),
   });
+
+  // TV remote (Mi TV / Patchwall) sends D-pad as keyboard arrow keys.
+  // Map them to spatial navigation so the remote can move around the UI.
+  useEffect(() => {
+    const handler = (e) => {
+      if (isPlayerGamepadActive()) return;
+      const tag = (e.target?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        const playerWrap = document.querySelector(".player-wrap--fullscreen");
+        if (playerWrap) {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent("madcineama:toggle-play"));
+          return;
+        }
+        e.preventDefault();
+        ensureInitialFocus();
+        moveGamepadFocus(e.key === "ArrowUp" ? "up" : "down");
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        ensureInitialFocus();
+        moveGamepadFocus("left");
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        ensureInitialFocus();
+        moveGamepadFocus("right");
+      } else if (e.key === "Enter") {
+        const playerWrap = document.querySelector(".player-wrap--fullscreen");
+        // If controls are hidden, let the key reach the player (play/pause)
+        // and reveal the controls without blocking the default action.
+        if (playerWrap && !playerWrap.classList.contains("controls-visible")) {
+          return;
+        }
+        // If controls are visible but nothing is focused yet, focus the first
+        // button (Back) without activating it, so one OK doesn't exit.
+        if (playerWrap && !getGamepadFocus()) {
+          const btn = playerWrap.querySelector(
+            ".player-overlay-group .player-overlay-btn",
+          );
+          if (btn) {
+            setGamepadFocus(btn, { scroll: false });
+            e.preventDefault();
+            return;
+          }
+        }
+        ensureInitialFocus();
+        const handled = confirmGamepadFocus();
+        if (handled) e.preventDefault();
+      } else if (e.key === "Escape" || e.key === "Backspace") {
+        e.preventDefault();
+        if (!dismissActiveOverlay()) {
+          if (navStack.length > 0) navigateBack();
+          else setPage("home");
+        }
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [navigateBack, navStack]);
   useEffect(() => {
     if (!gamepadEnabled) return;
     if (gamepadConnected && !gamepadToastedRef.current) {
@@ -1029,22 +1103,10 @@ export default function App() {
     <ErrorBoundary>
       {hasCustomTitlebar && <WindowTitlebar />}
       <div>
-        <Sidebar
-          page={page}
-          onNavigate={navigate}
-          onSearch={() => setShowSearch(true)}
-          savedList={savedList}
-          activeDownloads={activeDownloadCount}
-          onReorderSaved={handleReorderSaved}
-          onRemoveSaved={toggleSave}
-          canGoBack={navStack.length > 0}
-          onBack={navigateBack}
-          onShowShortcuts={() => setShowShortcuts(true)}
-        />
-
         <div className="main">
           {/* ── App branding ── */}
-          <div className="app-brand">
+          {!(IS_APK_MODE && page === "home") && page !== "movie" && page !== "tv" && (
+          <div className="app-brand" style={{ flexWrap: "wrap", gap: 8 }}>
             <div className="app-brand-logo">
               <MadCineAmaLogo />
             </div>
@@ -1055,6 +1117,7 @@ export default function App() {
               </div>
             </div>
           </div>
+          )}
 
           {/* ── API key status banner ── */}
           {/* Suspense boundary: lazy page chunks are fetched on first visit */}
@@ -1109,11 +1172,10 @@ export default function App() {
                 inProgress={inProgress}
                 offline={offline}
                 onRetry={retryHome}
-                watched={watched}
-                onMarkWatched={markWatched}
-                onMarkUnwatched={markUnwatched}
-                history={history}
                 apiKey={effectiveApiKey}
+                history={history}
+                onHistory={() => navigate("history")}
+                onOpenSearch={() => setShowSearch(true)}
               />
             )}
             {page === "movie" && selected && (
@@ -1126,7 +1188,7 @@ export default function App() {
                 onHistory={addHistory}
                 progress={progress}
                 saveProgress={saveProgress}
-                onBack={() => navigate("home")}
+                onBack={navigateBack}
                 onSettings={(section) =>
                   navigate("settings", { section: section || null })
                 }
@@ -1137,6 +1199,7 @@ export default function App() {
                 downloads={downloads}
                 onGoToDownloads={handleGoToDownloads}
                 onSelect={handleSelectResult}
+                onOpenSearch={() => setShowSearch(true)}
               />
             )}
             {page === "tv" && selected && (
@@ -1149,7 +1212,7 @@ export default function App() {
                 onHistory={addHistory}
                 progress={progress}
                 saveProgress={saveProgress}
-                onBack={() => navigate("home")}
+                onBack={navigateBack}
                 onSettings={(section) =>
                   navigate("settings", { section: section || null })
                 }
@@ -1160,6 +1223,7 @@ export default function App() {
                 downloads={downloads}
                 onGoToDownloads={handleGoToDownloads}
                 onEpisodeChange={setWatchingEpisode}
+                onOpenSearch={() => setShowSearch(true)}
               />
             )}
             {page === "history" && (

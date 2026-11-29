@@ -12,7 +12,7 @@
   "scripts": {
     "dev": "node ./node_modules/vite/bin/vite.js build --watch",
     "start": "node ./node_modules/vite/bin/vite.js build && node ./node_modules/electron/cli.js .",
-    "dist": "cross-env ELECTRON_DIST=1 vite build && npm run dist:linux && npm run dist:win && npm run dist:mac",
+    "dist": "cross-env ELECTRON_DIST=1 vite build && npm run dist:linux && npm run dist:win && npm run dist:mac && npm run dist:android",
     "dist:linux": "cross-env ELECTRON_DIST=1 vite build && electron-builder --linux deb rpm AppImage pacman --publish never",
     "dist:deb": "cross-env ELECTRON_DIST=1 vite build && electron-builder --linux deb --publish never",
     "dist:rpm": "cross-env ELECTRON_DIST=1 vite build && electron-builder --linux rpm --publish never",
@@ -20,7 +20,8 @@
     "dist:appimage": "cross-env ELECTRON_DIST=1 vite build && electron-builder --linux AppImage --publish never",
     "dist:win": "cross-env ELECTRON_DIST=1 VITE_APK_FEATURES=1 node ./node_modules/vite/bin/vite.js build && electron-builder --win --publish never",
     "dist:win:full": "cross-env ELECTRON_DIST=1 node ./node_modules/vite/bin/vite.js build && electron-builder --win --publish never",
-    "dist:mac": "cross-env ELECTRON_DIST=1 vite build && electron-builder --mac --universal --publish never"
+    "dist:mac": "cross-env ELECTRON_DIST=1 vite build && electron-builder --mac --universal --publish never",
+    "dist:android": "cross-env ELECTRON_DIST=1 vite build && electron-builder --android --publish never"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.3",
@@ -199,5 +200,18 @@
     "electron@40.10.6": true,
     "electron-winstaller@5.4.0": true,
     "esbuild@0.28.1": true
+  },
+  "android": {
+    "build": "debug",
+    "release": "store",
+    "icon": "public/icon.png",
+    "permissions": [
+      "android.permission.INTERNET",
+      "android.permission.ACCESS_NETWORK_STATE",
+      "android.permission.ACCESS_WIFI_STATE"
+    ],
+    "allowMixedMode": true,
+    "versionCode": "2",
+    "versionName": "2.7.0"
   }
 }

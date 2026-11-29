@@ -975,9 +975,248 @@ function registerAudioDeviceRecovery() {
   ipc.on("audio-device-changed", () => setTimeout(recoverAllWebContents, 150));
 }
 
+// ── Google Cast (Chromecast) support ─────────────────────────────────────────
+// Uses the chrome.cast API available in Electron (Chromium-based).
+// Allows casting video playback to Cast-enabled devices (Chromecast, Android TV, Google TV, etc.).
+
+const CAST_STATUS_IDLE = "idle";
+const CAST_STATUS_CONNECTING = "connecting";
+const CAST_STATUS_CONNECTED = "connected";
+const CAST_STATUS_DISCONNECTED = "disabled";
+
+function registerCastSupport(getMainWindow) {
+  // Cast session state
+  let castSession = null;
+  let castReceiver = null;
+  let castApi = null;
+  let castStatus = CAST_STATUS_IDLE;
+
+  // Cast receiver options - we'll use the default receiver
+  const castOptions = {
+    receiverApplicationId: "0F65423A", // Chrome Cast default receiver ID
+    autoJoinPolicy: "OR_JOIN", // Auto-join castable sessions
+  };
+
+  // Initialize the Cast API
+  function initCastApi() {
+    if (typeof window === "undefined" || !window.chrome || !window.chrome.cast) {
+      console.log("Chrome Cast API not available");
+      return false;
+    }
+
+    // Initialize with the options
+    window.chrome.cast.initialize(
+      () => {
+        console.log("Cast API initialized successfully");
+        castApi = window.chrome.cast;
+        castStatus = CAST_STATUS_IDLE;
+        // Notify renderer of initialization
+        if (getMainWindow) {
+          getMainWindow().webContents.send("cast-initialized", { status: castStatus });
+        }
+      },
+      (error) => {
+        console.error("Cast API initialization error:", error);
+        castStatus = CAST_STATUS_IDLE;
+        if (getMainWindow) {
+          getMainWindow().webContents.send("cast-initialized", { status: castStatus, error: error.message });
+        }
+      },
+      castOptions
+    );
+    return true;
+  }
+
+  // Start discovery of cast devices
+  function startDiscovery() {
+    if (!castApi) {
+      if (!initCastApi()) return;
+    }
+
+    castApi.startDiscovery(
+      (entities) => {
+        // Send discovered devices to renderer
+        if (getMainWindow()) {
+          const devices = entities.map((e) => ({
+            id: e.sessionId,
+            name: e.name,
+            statusText: e.statusText,
+            sessionId: e.sessionId,
+          }));
+          getMainWindow().webContents.send("cast-devices-updated", { devices });
+        }
+      },
+      (error) => {
+        console.error("Cast discovery error:", error);
+        if (getMainWindow()) {
+          getMainWindow().webContents.send("cast-error", { error: error.message });
+        }
+      }
+    );
+  }
+
+  // Connect to a specific cast device
+  function connectToDevice(deviceId) {
+    if (!castApi || castStatus !== CAST_STATUS_IDLE) return;
+
+    castStatus = CAST_STATUS_CONNECTING;
+    if (getMainWindow()) {
+      getMainWindow().webContents.send("cast-status-changed", { status: castStatus });
+    }
+
+    const sessionRequest = new window.chrome.cast.SessionRequest(
+      new window.chrome.cast.ApiConfig(
+        {},
+        (session) => onCastSessionUpdated(session),
+        (error) => onCastError(error)
+      )
+    );
+
+    const apiConfig = new window.chrome.cast.ApiConfig(
+      sessionRequest,
+      onCastStatusUpdated,
+      onCastError
+    );
+
+    castApi = window.chrome.cast;
+    castApi.session = null;
+    castApi.initialize(apiConfig, onCastApiInitialized, onCastApiInitializedError);
+
+    function onCastApiInitialized() {
+      castApi.sessionRequest = sessionRequest;
+      castApi.connect(deviceId, onCastConnected, onCastError);
+    }
+
+    function onCastConnected(session) {
+      castSession = session;
+      castStatus = CAST_STATUS_CONNECTED;
+      castReceiver = session.receiver;
+
+      if (getMainWindow()) {
+        getMainWindow().webContents.send("cast-status-changed", {
+          status: castStatus,
+          sessionId: session.sessionId,
+          receiverName: session.receiver.name,
+        });
+      }
+
+      console.log("Cast connected to device:", session.receiver.name);
+    }
+
+    function onCastError(error) {
+      castStatus = CAST_STATUS_DISCONNECTED;
+      castSession = null;
+
+      if (getMainWindow()) {
+        getMainWindow().webContents.send("cast-status-changed", {
+          status: castStatus,
+          error: error ? error.message : "Unknown error",
+        });
+      }
+
+      console.error("Cast error:", error);
+    }
+
+    function onCastStatusUpdated(isSubscribed) {
+      // Status update from Cast API
+    }
+  }
+
+  // Send media to the connected cast device
+  function sendMediaToCast(mediaUrl, title, subtitle) {
+    if (!castSession || castStatus !== CAST_STATUS_CONNECTED) {
+      console.error("No active cast session");
+      return false;
+    }
+
+    const mediaInfo = new window.chrome.cast.MediaInfo(mediaUrl, title);
+    mediaInfo.contentType = "video/mp4"; // or application/m3u8 for HLS
+    mediaInfo.streamType = "BUFFERED";
+
+    // Add metadata if available
+    if (subtitle) {
+      mediaInfo.subtitle = subtitle;
+    }
+
+    const mediaEntity = new window.chrome.cast.MediaEntity(
+      "",
+      title,
+      "",
+      ""
+    );
+    mediaInfo.entity = mediaEntity;
+
+    // Load and play the media
+    castSession.loadMedia(
+      mediaInfo,
+      (status) => {
+        console.log("Media loaded on cast device:", status);
+        if (getMainWindow()) {
+          getMainWindow().webContents.send("cast-media-loaded", { status });
+        }
+      },
+      (error) => {
+        console.error("Error loading media:", error);
+        if (getMainWindow()) {
+          getMainWindow().webContents.send("cast-error", { error: error.message });
+        }
+      }
+    );
+
+    return true;
+  }
+
+  // Pause/resume playback on cast device
+  function toggleCastPlayback() {
+    if (!castSession || castStatus !== CAST_STATUS_CONNECTED) return;
+
+    if (castSession.mediaStatus) {
+      if (castSession.mediaStatus.isPlaying) {
+        castSession.pause();
+      } else {
+        castSession.play();
+      }
+    }
+
+    if (getMainWindow()) {
+      getMainWindow().webContents.send("cast-playback-toggled", {
+        isPlaying: castSession.mediaStatus ? castSession.mediaStatus.isPlaying : false,
+      });
+    }
+  }
+
+  // Seek to a position on cast device
+  function seekCast(position) {
+    if (!castSession || castStatus !== CAST_STATUS_CONNECTED) return;
+
+    if (castSession.mediaStatus) {
+      castSession.seek(position);
+    }
+  }
+
+  // ── IPC handlers ──────────────────────────────────────────────────────
+
+  // Note: These are registered in the main process via ipcMain.handle
+  // The actual handler registration happens when this function is called
+  // with the main window object
+
+  // Expose functions for IPC
+  return {
+    initCastApi,
+    startDiscovery,
+    connectToDevice,
+    sendMediaToCast,
+    toggleCastPlayback,
+    seekCast,
+    getCastStatus: () => castStatus,
+    getCastSession: () => castSession,
+  };
+}
+
 module.exports = {
   register,
   registerAudioDeviceRecovery,
+  registerCastSupport,
   rememberStreamMeta,
   hasStreamMeta,
 };

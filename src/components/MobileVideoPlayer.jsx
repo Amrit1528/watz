@@ -9,9 +9,13 @@ export default function MobileVideoPlayer({
   startTime = 0,
   poster,
   onProgress,
+  videoRef: externalRef,
 }) {
-  const videoRef = useRef(null);
+  const internalRef = useRef(null);
+  const videoRef = externalRef || internalRef;
   const hlsRef = useRef(null);
+  const onProgressRef = useRef(onProgress);
+  useEffect(() => { onProgressRef.current = onProgress; }, [onProgress]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -32,23 +36,35 @@ export default function MobileVideoPlayer({
     }
 
     const restore = () => {
-      if (startTime > 0 && isFinite(video.duration)) {
+      if (startTime > 0 && isFinite(video.duration) && video.duration > 0) {
         try { video.currentTime = Math.min(startTime, video.duration - 1); } catch {}
       }
     };
     video.addEventListener("loadedmetadata", restore);
+    video.addEventListener("canplay", restore);
+    video.addEventListener("durationchange", restore);
 
     const report = () => {
       if (!isFinite(video.duration) || video.duration <= 0) return;
-      onProgress?.(Math.floor(video.currentTime), Math.floor(video.duration));
+      onProgressRef.current?.(Math.floor(video.currentTime), Math.floor(video.duration));
     };
     video.addEventListener("timeupdate", report);
     video.addEventListener("pause", report);
 
+    // Ensure audio is enabled by default (not muted) when playback starts.
+    try { video.muted = false; video.volume = 1; } catch {}
     video.play().catch(() => {});
 
     return () => {
+      // Flush the latest position so playback can resume where it stopped.
+      try {
+        if (isFinite(video.duration) && video.duration > 0) {
+          onProgressRef.current?.(Math.floor(video.currentTime), Math.floor(video.duration));
+        }
+      } catch {}
       video.removeEventListener("loadedmetadata", restore);
+      video.removeEventListener("canplay", restore);
+      video.removeEventListener("durationchange", restore);
       video.removeEventListener("timeupdate", report);
       video.removeEventListener("pause", report);
       if (hls) hls.destroy();
@@ -57,7 +73,7 @@ export default function MobileVideoPlayer({
       video.removeAttribute("src");
       video.load();
     };
-  }, [src, startTime, onProgress]);
+  }, [src, startTime]);
 
   return (
     <video
@@ -65,6 +81,9 @@ export default function MobileVideoPlayer({
       poster={poster}
       controls
       playsInline
+      autoPlay
+      muted={false}
+      preload="auto"
       style={{
         position: "absolute",
         inset: 0,

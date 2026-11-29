@@ -284,10 +284,23 @@ body,
 
 /* ── Main ──────────────────────────────────────────────────────────────── */
 .main {
-    margin-left: var(--sidebar);
+    margin-left: 0;
     height: 100vh;
     overflow-y: auto;
     overflow-x: hidden;
+}
+
+/* ── Windows / Linux custom titlebar adjustments ────────────────────────── */
+html[data-win-titlebar] .main {
+    margin-top: 32px;
+    height: calc(100vh - 32px);
+}
+
+html[data-win-titlebar][data-maximized] .main {
+    margin-top: calc(32px + 8px);
+    margin-right: 8px;
+    margin-bottom: 8px;
+    height: calc(100vh - 64px);
 }
 
 /* ── App branding ──────────────────────────────────────────────────────── */
@@ -1056,11 +1069,42 @@ body.no-anim *::after {
     z-index: 9999;
     border-radius: 0 !important;
     border: none !important;
+    padding-top: 0 !important;
 }
 
-.player-wrap--fullscreen .player-overlay-group,
-.player-wrap--fullscreen .player-overlay-btn {
+.player-wrap--fullscreen::before {
     display: none !important;
+    content: none !important;
+}
+
+.player-toggle-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 100;
+  background: rgba(0,0,0,0.6);
+  color: #fff;
+  border: 1px solid rgba(255,255,255,0.3);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 16px;
+  cursor: pointer;
+  opacity: 0.7;
+}
+.player-toggle-btn:hover { opacity: 1; }
+
+.player-wrap--fullscreen .player-overlay-group {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.25s ease, visibility 0.25s ease;
+}
+
+.player-wrap--fullscreen:hover .player-overlay-group,
+.player-wrap--fullscreen.controls-visible .player-overlay-group {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
 }
 
 /* Fix window-dragging on MacOS */
@@ -4095,4 +4139,52 @@ html[data-win-titlebar][data-maximized] .main {
 
 .episode-check-item:hover {
     color: var(--text) !important;
+}
+
+/* TV/Remote Focus Styles - ensures visible focus on Android TV/Patchwall */
+@media (hover: none) {
+  /* Larger base typography for 10-foot viewing */
+  html { font-size: 18px; }
+  body { font-size: 18px; }
+
+  /* Match the injected TV skip styles but ensure they work */
+  *:focus:not(:focus-visible),
+  *:focus-visible {
+    outline: 3px solid var(--accent, #e50914) !important;
+    box-shadow: 0 0 0 3px rgba(229, 9, 20, 0.4) !important;
+  }
+  button:focus:not(:focus-visible),
+  a:focus:not(:focus-visible),
+  input:focus:not(:focus-visible),
+  textarea:focus:not(:focus-visible) {
+    outline: 2px solid var(--accent, #e50914) !important;
+    box-shadow: 0 0 0 2px rgba(229, 9, 20, 0.3) !important;
+  }
+  .search-input:focus {
+    outline: 2px solid var(--accent, #e50914) !important;
+  }
+  .card:focus-visible,
+  .carousel-item:focus-visible {
+    outline: 2px solid var(--accent, #e50914) !important;
+    background: rgba(229, 9, 20, 0.15);
+  }
+
+  /* Larger, easier-to-hit player controls on TV remotes */
+  .player-overlay-group {
+    top: 16px;
+    left: 16px;
+    gap: 10px;
+    background: rgba(0, 0, 0, 0.55);
+    padding: 8px 10px;
+    border-radius: 8px;
+  }
+  .player-overlay-btn {
+    font-size: 16px;
+    padding: 8px 14px;
+    min-height: 40px;
+  }
+  .player-overlay-btn svg {
+    width: 20px;
+    height: 20px;
+  }
 }

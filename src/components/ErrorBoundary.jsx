@@ -3,7 +3,7 @@ import { Component } from "react";
 export default class ErrorBoundary extends Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: false, error: null, info: null };
   }
 
   static getDerivedStateFromError(error) {
@@ -11,8 +11,8 @@ export default class ErrorBoundary extends Component {
   }
 
   componentDidCatch(error, info) {
-    // Could send to a logging service here
     console.error("[ErrorBoundary]", error, info);
+    this.setState({ info });
   }
 
   render() {
@@ -91,6 +91,9 @@ export default class ErrorBoundary extends Component {
             }}
           >
             {error.message}
+            {this.state.info?.componentStack
+              ? "\\n\\n" + this.state.info.componentStack
+              : ""}
           </pre>
         )}
 
